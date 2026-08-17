@@ -2,50 +2,179 @@
 // KUSK Market - Main Application Logic
 // ==========================================
 
+const firebaseConfig = {
+  apiKey: "AIzaSyBsQTRM3u47_MywSl1X4P4OwcYDGUQo3IE",
+  authDomain: "kusk-market.firebaseapp.com",
+  databaseURL: "https://kusk-market-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "kusk-market",
+  storageBucket: "kusk-market.firebasestorage.app",
+  messagingSenderId: "19439365171",
+  appId: "1:19439365171:web:0e2522d249e8022d904746",
+  measurementId: "G-41KMMZVZEX"
+};
+
+// Initialize Firebase
+firebase.initializeApp(firebaseConfig);
+const db = firebase.database();
+
 // --- State Management ---
-const SPECIAL_CODE = "AAA";
+const SPECIAL_CODE = "ILOVEMYJOB";
 
 let state = {
-    currentUser: null, // { id, username, name, role, grade, image, tableId }
-    users: [], // Array of user objects
-    products: [], // Array of product objects
+    currentUser: null, 
+    users: [], 
+    products: [], 
     currentCategory: 'all',
     currentCategoryCouncil: 'all',
     searchQuery: '',
-    currentTab: 'pending' // For council page
+    currentTab: 'pending',
+    currentCouncilSection: 'products'
 };
+
+// --- Password Visibility Toggle ---
+function togglePasswordVisibility(inputId, iconId) {
+    const input = document.getElementById(inputId);
+    const icon = document.getElementById(iconId);
+    if (!input || !icon) return;
+    if (input.type === 'password') {
+        input.type = 'text';
+        icon.innerText = 'visibility_off';
+    } else {
+        input.type = 'password';
+        icon.innerText = 'visibility';
+    }
+}
 
 // --- Initialization ---
 document.addEventListener('DOMContentLoaded', () => {
-    // Load data from LocalStorage
-    loadData();
-    
-    // Check if user is already logged in
     const savedUser = localStorage.getItem('kusk_currentUser');
     if (savedUser) {
         state.currentUser = JSON.parse(savedUser);
-        initApp();
+    }
+
+    // Load local users fallback
+    const localUsers = localStorage.getItem('kusk_local_users');
+    if (localUsers) {
+        try { state.users = JSON.parse(localUsers); } catch(e){}
+    }
+
+    // Load local products fallback
+    const localProducts = localStorage.getItem('kusk_local_products');
+    if (localProducts) {
+        try { state.products = JSON.parse(localProducts); } catch(e){}
+    }
+    
+    // Listen for users from Firebase
+    db.ref('users').on('value', (snapshot) => {
+        const data = snapshot.val();
+        if (data) {
+            state.users = Object.values(data);
+            localStorage.setItem('kusk_local_users', JSON.stringify(state.users));
+        }
+        if(state.currentUser && state.currentUser.role !== 'guest') {
+            const updatedUser = state.users.find(u => u.id === state.currentUser.id);
+            if(updatedUser) {
+                if (updatedUser.suspended) {
+                    showToast('บัญชีของคุณถูกระงับชั่วคราว กรุณาติดต่อสภานักเรียน', 'error');
+                    handleLogout();
+                    return;
+                }
+                state.currentUser = updatedUser;
+                saveLocalUser();
+            }
+        }
+        if (state.currentCouncilSection === 'sellers') {
+            renderCouncilSellers();
+        }
+    }, (error) => {
+        console.warn('Firebase users read error (using local data):', error);
+    });
+
+    // Listen for products from Firebase
+    db.ref('products').on('value', (snapshot) => {
+        const data = snapshot.val();
+        if (data) {
+            state.products = Object.values(data);
+            localStorage.setItem('kusk_local_products', JSON.stringify(state.products));
+        }
+        renderCurrentPage();
+        if (state.currentCouncilSection === 'report') {
+            renderDailyReport();
+        }
+    }, (error) => {
+        console.warn('Firebase products read error (using local data):', error);
+    });
+
+    if (state.currentUser) {
+        if (state.currentUser.suspended) {
+            showToast('บัญชีของคุณถูกระงับชั่วคราว', 'error');
+            handleLogout();
+        } else {
+            initApp();
+        }
     } else {
         document.getElementById('authScreen').classList.add('active');
     }
 });
 
-function loadData() {
-    const users = localStorage.getItem('kusk_users');
-    if (users) state.users = JSON.parse(users);
-
-    const products = localStorage.getItem('kusk_products');
-    if (products) state.products = JSON.parse(products);
+function renderCurrentPage() {
+    const activePage = document.querySelector('.page.active');
+    if (!activePage) return;
+    const pageId = activePage.id;
+    if (pageId === 'marketPage') renderMarket();
+    if (pageId === 'sellerPage') renderSellerProducts();
+    if (pageId === 'councilPage') {
+        if (state.currentCouncilSection === 'products') renderCouncilProducts();
+        if (state.currentCouncilSection === 'sellers') renderCouncilSellers();
+        if (state.currentCouncilSection === 'report') renderDailyReport();
+    }
 }
 
-function saveData() {
-    localStorage.setItem('kusk_users', JSON.stringify(state.users));
-    localStorage.setItem('kusk_products', JSON.stringify(state.products));
+function saveLocalUser() {
     if (state.currentUser) {
         localStorage.setItem('kusk_currentUser', JSON.stringify(state.currentUser));
     } else {
         localStorage.removeItem('kusk_currentUser');
     }
+}
+
+function saveAllLocalData() {
+    localStorage.setItem('kusk_local_users', JSON.stringify(state.users));
+    localStorage.setItem('kusk_local_products', JSON.stringify(state.products));
+}
+
+// --- Image Compression Helper ---
+function compressImage(file, callback) {
+    const reader = new FileReader();
+    reader.onload = function(e) {
+        const img = new Image();
+        img.onload = function() {
+            const canvas = document.createElement('canvas');
+            const MAX_WIDTH = 800;
+            const MAX_HEIGHT = 800;
+            let width = img.width;
+            let height = img.height;
+
+            if (width > height) {
+                if (width > MAX_WIDTH) {
+                    height *= MAX_WIDTH / width;
+                    width = MAX_WIDTH;
+                }
+            } else {
+                if (height > MAX_HEIGHT) {
+                    width *= MAX_HEIGHT / height;
+                    height = MAX_HEIGHT;
+                }
+            }
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, width, height);
+            callback(canvas.toDataURL('image/jpeg', 0.7)); // compress to 70% jpeg
+        }
+        img.src = e.target.result;
+    }
+    reader.readAsDataURL(file);
 }
 
 // --- Authentication & Users ---
@@ -58,102 +187,137 @@ function showLogin() {
 function showRegister() {
     document.getElementById('loginForm').style.display = 'none';
     document.getElementById('registerForm').style.display = 'block';
-    selectRole('buyer'); // Default
+    selectRole('seller'); // Default to Seller
 }
 
 function selectRole(role) {
     // Update active button
     document.querySelectorAll('.role-btn').forEach(btn => btn.classList.remove('active'));
-    document.querySelector(`.role-btn[data-role="${role}"]`).classList.add('active');
+    const btn = document.querySelector(`.role-btn[data-role="${role}"]`);
+    if(btn) btn.classList.add('active');
 
     // Show/hide specific fields
     const sellerFields = document.getElementById('sellerFields');
     const specialCodeField = document.getElementById('specialCodeField');
 
-    sellerFields.style.display = role === 'seller' ? 'block' : 'none';
-    specialCodeField.style.display = (role === 'seller' || role === 'council') ? 'block' : 'none';
-}
-
-let tempSellerImage = '';
-function previewImage(input, labelId) {
-    if (input.files && input.files[0]) {
-        const reader = new FileReader();
-        reader.onload = function(e) {
-            tempSellerImage = e.target.result;
-            document.getElementById(labelId).innerText = 'เลือกรูปภาพแล้ว';
-            document.getElementById(labelId).style.color = 'var(--primary)';
-        }
-        reader.readAsDataURL(input.files[0]);
-    }
+    if(sellerFields) sellerFields.style.display = role === 'seller' ? 'block' : 'none';
+    if(specialCodeField) specialCodeField.style.display = (role === 'seller' || role === 'council') ? 'block' : 'none';
 }
 
 function handleRegister() {
-    const role = document.querySelector('.role-btn.active').dataset.role;
-    const name = document.getElementById('regName').value;
-    const username = document.getElementById('regUsername').value;
-    const password = document.getElementById('regPassword').value;
+    const activeRoleBtn = document.querySelector('.role-btn.active');
+    const role = activeRoleBtn ? activeRoleBtn.dataset.role : 'seller';
 
-    if (!name || !username || !password) {
-        showToast('กรุณากรอกข้อมูลให้ครบถ้วน', 'error');
+    const nameInput = document.getElementById('regName');
+    const passwordInput = document.getElementById('regPassword');
+
+    const name = nameInput ? nameInput.value.trim() : '';
+    const password = passwordInput ? passwordInput.value : '';
+
+    // 1. Validation check for required fields
+    if (!name) {
+        showToast('ลงทะเบียนไม่สำเร็จ: กรุณากรอกชื่อ-นามสกุลจริง', 'error');
+        if(nameInput) nameInput.focus();
         return;
     }
 
-    // Check if username exists
-    if (state.users.find(u => u.username === username)) {
-        showToast('ชื่อผู้ใช้นี้ถูกใช้งานแล้ว', 'error');
+    if (!password) {
+        showToast('ลงทะเบียนไม่สำเร็จ: กรุณากำหนดรหัสผ่าน', 'error');
+        if(passwordInput) passwordInput.focus();
         return;
+    }
+
+    // 2. Validation check for duplicate name
+    const existingUser = state.users.find(u => 
+        u.name.toLowerCase() === name.toLowerCase() || 
+        (u.username && u.username.toLowerCase() === name.toLowerCase())
+    );
+    if (existingUser) {
+        showToast(`ลงทะเบียนไม่สำเร็จ: ชื่อ-นามสกุล "${name}" มีผู้ใช้งานในระบบแล้ว`, 'error');
+        return;
+    }
+
+    // 3. Validation check for special code
+    if (role === 'seller' || role === 'council') {
+        const codeInput = document.getElementById('regSpecialCode');
+        const code = codeInput ? codeInput.value.trim() : '';
+        if (code !== SPECIAL_CODE) {
+            showToast('ลงทะเบียนไม่สำเร็จ: รหัสเฉพาะไม่ถูกต้อง (กรุณากรอกรหัสเฉพาะจากสภา)', 'error');
+            if(codeInput) codeInput.focus();
+            return;
+        }
+    }
+
+    // 4. Validation check for grade (for sellers)
+    let grade = '';
+    if (role === 'seller') {
+        const gradeSelect = document.getElementById('regGrade');
+        grade = gradeSelect ? gradeSelect.value : '';
+        if (!grade) {
+            showToast('ลงทะเบียนไม่สำเร็จ: กรุณาเลือกระดับชั้นของคุณ', 'error');
+            if(gradeSelect) gradeSelect.focus();
+            return;
+        }
     }
 
     let newUser = {
         id: 'U' + Date.now(),
         name,
-        username,
+        username: name,
         password,
-        role
+        role,
+        grade,
+        tableId: '',
+        suspended: false
     };
 
-    if (role === 'seller' || role === 'council') {
-        const code = document.getElementById('regSpecialCode').value;
-        if (code !== SPECIAL_CODE) {
-            showToast('รหัสเฉพาะไม่ถูกต้อง', 'error');
-            return;
-        }
+    // Update local state immediately
+    const existingIndex = state.users.findIndex(u => u.id === newUser.id);
+    if (existingIndex > -1) {
+        state.users[existingIndex] = newUser;
+    } else {
+        state.users.push(newUser);
     }
+    saveAllLocalData();
 
-    if (role === 'seller') {
-        const grade = document.getElementById('regGrade').value;
-        if (!grade) {
-            showToast('กรุณาเลือกระดับชั้น', 'error');
-            return;
-        }
-        newUser.grade = grade;
-        newUser.image = tempSellerImage || 'https://via.placeholder.com/150';
-        
-        // Generate Table ID (e.g., T-01)
-        const sellerCount = state.users.filter(u => u.role === 'seller').length;
-        newUser.tableId = 'T-' + String(sellerCount + 1).padStart(2, '0');
-    }
-
-    state.users.push(newUser);
-    saveData();
-    showToast('ลงทะเบียนสำเร็จ! กรุณาเข้าสู่ระบบ');
-    showLogin();
+    // Save to Firebase (with fallback if rules are locked)
+    db.ref('users/' + newUser.id).set(newUser).then(() => {
+        showToast('ลงทะเบียนผู้ขายสำเร็จ! กรุณาเข้าสู่ระบบด้วยชื่อและรหัสผ่าน');
+        showLogin();
+    }).catch(err => {
+        console.warn('Firebase register error (saved locally):', err);
+        showToast('ลงทะเบียนสำเร็จแล้ว! (บันทึกข้อมูลแล้ว)');
+        showLogin();
+    });
 }
 
+
 function handleLogin() {
-    const username = document.getElementById('loginUsername').value;
+    const inputName = document.getElementById('loginUsername').value.trim();
     const password = document.getElementById('loginPassword').value;
 
-    const user = state.users.find(u => u.username === username && u.password === password);
+    if (!inputName || !password) {
+        showToast('กรุณากรอกข้อมูลให้ครบถ้วน', 'error');
+        return;
+    }
+
+    const user = state.users.find(u => 
+        (u.name.toLowerCase() === inputName.toLowerCase() || (u.username && u.username.toLowerCase() === inputName.toLowerCase())) && 
+        u.password === password
+    );
 
     if (user) {
+        if (user.suspended) {
+            showToast('บัญชีของคุณถูกระงับชั่วคราว กรุณาติดต่อสภานักเรียน', 'error');
+            return;
+        }
         state.currentUser = user;
-        saveData();
+        saveLocalUser();
         initApp();
         showToast('เข้าสู่ระบบสำเร็จ');
-        if(user.role !== 'guest') closeProfileModal(); // fail-safe if left open
+        if(user.role !== 'guest') closeProfileModal();
     } else {
-        showToast('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง', 'error');
+        showToast('ชื่อ-นามสกุล หรือ รหัสผ่านไม่ถูกต้อง', 'error');
     }
 }
 
@@ -169,7 +333,7 @@ function enterAsGuest() {
 
 function handleLogout() {
     state.currentUser = null;
-    saveData();
+    saveLocalUser();
     closeProfileModal();
     document.getElementById('mainApp').classList.remove('active');
     document.getElementById('authScreen').classList.add('active');
@@ -177,6 +341,11 @@ function handleLogout() {
     // Clear inputs
     document.getElementById('loginUsername').value = '';
     document.getElementById('loginPassword').value = '';
+}
+
+function formatSellDates(dates) {
+    if (!dates || !Array.isArray(dates) || dates.length === 0) return '24, 25, 26 ส.ค.';
+    return dates.map(d => `${d} ส.ค.`).join(', ');
 }
 
 // --- App Navigation & Setup ---
@@ -187,23 +356,13 @@ function initApp() {
 
     // Setup Navigation
     const user = state.currentUser;
-    if (user.role === 'guest') {
-        document.getElementById('navUser').style.display = 'none'; // Guests don't need profile
-    } else {
-        document.getElementById('navUser').style.display = 'flex';
-    }
-
+    const navProfile = document.getElementById('navProfile');
     const navSeller = document.getElementById('navSeller');
     const navCouncil = document.getElementById('navCouncil');
 
-    navSeller.style.display = 'none';
-    navCouncil.style.display = 'none';
-
-    if (user.role === 'seller') {
-        navSeller.style.display = 'flex';
-    } else if (user.role === 'council') {
-        navCouncil.style.display = 'flex';
-    }
+    if (navProfile) navProfile.style.display = user.role === 'guest' ? 'none' : 'flex';
+    if (navSeller) navSeller.style.display = user.role === 'seller' ? 'flex' : 'none';
+    if (navCouncil) navCouncil.style.display = user.role === 'council' ? 'flex' : 'none';
 
     // Set Avatar
     const avatarIcon = document.getElementById('userAvatar');
@@ -230,7 +389,8 @@ function initApp() {
 function navigateTo(pageId) {
     // Update Nav
     document.querySelectorAll('.nav-link').forEach(link => link.classList.remove('active'));
-    document.querySelector(`.nav-link[data-page="${pageId}"]`).classList.add('active');
+    const targetLink = document.querySelector(`.nav-link[data-page="${pageId}"]`);
+    if(targetLink) targetLink.classList.add('active');
 
     // Update Pages
     document.querySelectorAll('.page').forEach(page => page.classList.remove('active'));
@@ -253,6 +413,9 @@ function showToast(message, type = 'success') {
     if (type === 'error') {
         toast.classList.add('error');
         icon.innerText = 'error';
+    } else if (type === 'warning') {
+        toast.classList.add('warning');
+        icon.innerText = 'warning';
     } else {
         icon.innerText = 'check_circle';
     }
@@ -262,7 +425,7 @@ function showToast(message, type = 'success') {
 
     setTimeout(() => {
         toast.classList.remove('show');
-    }, 3000);
+    }, 3500);
 }
 
 function formatPrice(price) {
@@ -291,6 +454,11 @@ function getStatusBadge(status) {
         case 'sold': return '<span class="list-item-status status-sold"><span class="material-icons-round" style="font-size:14px">shopping_bag</span>ขายแล้ว</span>';
         default: return '';
     }
+}
+
+function formatSellDates(dates) {
+    if (!dates || !Array.isArray(dates) || dates.length === 0) return '24, 25, 26 ส.ค.';
+    return dates.map(d => `${d} ส.ค.`).join(', ');
 }
 
 // --- Product Management (Seller) ---
@@ -327,8 +495,10 @@ function openAddProductModal(productId = null) {
     document.getElementById('productImagePlaceholder').style.display = 'flex';
     document.getElementById('productName').value = '';
     document.getElementById('productCategory').value = '';
+    document.getElementById('productOriginalPrice').value = '';
     document.getElementById('productPrice').value = '';
     document.getElementById('productDefects').value = '';
+    document.querySelectorAll('.product-sell-date').forEach(cb => cb.checked = true);
     document.querySelector('input[name="productQuantityType"][value="single"]').checked = true;
     document.getElementById('productQuantity').value = '1';
     toggleQuantityInput();
@@ -349,9 +519,17 @@ function openAddProductModal(productId = null) {
 
             document.getElementById('productName').value = product.name;
             document.getElementById('productCategory').value = product.category;
+            document.getElementById('productOriginalPrice').value = product.originalPrice || '';
             document.getElementById('productPrice').value = product.price;
             document.getElementById('productDefects').value = product.defects || '';
             
+            // Set sell dates
+            if (product.sellDates && Array.isArray(product.sellDates)) {
+                document.querySelectorAll('.product-sell-date').forEach(cb => {
+                    cb.checked = product.sellDates.includes(cb.value);
+                });
+            }
+
             if (product.quantityType === 'multiple') {
                 document.querySelector('input[name="productQuantityType"][value="multiple"]').checked = true;
                 document.getElementById('productQuantity').value = product.quantity || 1;
@@ -378,59 +556,95 @@ function closeProductModal() {
 
 function saveProduct() {
     const id = document.getElementById('editProductId').value;
-    const name = document.getElementById('productName').value;
+    const name = document.getElementById('productName').value.trim();
     const category = document.getElementById('productCategory').value;
+    const originalPrice = parseInt(document.getElementById('productOriginalPrice').value);
     const price = parseInt(document.getElementById('productPrice').value);
-    const defects = document.getElementById('productDefects').value;
+    const defects = document.getElementById('productDefects').value.trim();
     const quantityType = document.querySelector('input[name="productQuantityType"]:checked').value;
     const quantity = quantityType === 'multiple' ? parseInt(document.getElementById('productQuantity').value) : 1;
 
-    if (!tempProductImage || !name || !category || isNaN(price) || (quantityType === 'multiple' && (isNaN(quantity) || quantity < 1))) {
+    // Get checked sell dates
+    const sellDates = Array.from(document.querySelectorAll('.product-sell-date:checked')).map(cb => cb.value);
+
+    // Validation
+    if (!tempProductImage || !name || !category || isNaN(price) || isNaN(originalPrice) || (quantityType === 'multiple' && (isNaN(quantity) || quantity < 1))) {
         showToast('กรุณากรอกข้อมูลที่จำเป็นให้ครบถ้วนและใส่รูปภาพ', 'error');
         return;
     }
 
+    if (sellDates.length === 0) {
+        showToast('กรุณาเลือกวันที่นำสินค้ามาขายอย่างน้อย 1 วัน', 'error');
+        return;
+    }
+
+    // Price rules validation
+    if (price > 400) {
+        showToast('ราคาขายจริงต้องไม่เกิน 400 บาทเท่านั้น', 'error');
+        return;
+    }
+
+    if (price >= originalPrice) {
+        showToast('ราคาขายจริงต้องน้อยกว่าราคาเดิม (ไม่สามารถเท่ากับหรือแพงกว่าได้)', 'error');
+        return;
+    }
+
+    let productData;
     if (id) {
         // Edit existing
         const index = state.products.findIndex(p => p.id === id);
         if (index > -1) {
-            state.products[index] = {
+            productData = {
                 ...state.products[index],
-                name, category, price, defects, quantityType, quantity,
+                name, category, price, originalPrice, sellDates, defects, quantityType, quantity,
                 image: tempProductImage,
                 status: 'pending', // Reset to pending after edit
                 revisionNote: null,
                 updatedAt: new Date().toISOString()
             };
-            showToast('อัปเดตสินค้าและส่งตรวจสอบแล้ว');
         }
     } else {
         // Add new
-        const newProduct = {
+        productData = {
             id: 'P' + Date.now(),
             sellerId: state.currentUser.id,
-            name, category, price, defects, quantityType, quantity,
+            name, category, price, originalPrice, sellDates, defects, quantityType, quantity,
             image: tempProductImage,
             status: 'pending',
             createdAt: new Date().toISOString()
         };
-        state.products.push(newProduct);
-        showToast('เพิ่มสินค้าและส่งตรวจสอบแล้ว');
     }
 
-    saveData();
-    closeProductModal();
-    renderSellerProducts();
+    if (productData) {
+        // Save to local state first
+        const pIndex = state.products.findIndex(p => p.id === productData.id);
+        if (pIndex > -1) {
+            state.products[pIndex] = productData;
+        } else {
+            state.products.push(productData);
+        }
+        saveAllLocalData();
+
+        db.ref('products/' + productData.id).set(productData).then(() => {
+            showToast(id ? 'อัปเดตสินค้าและส่งตรวจสอบแล้ว' : 'เพิ่มสินค้าและส่งตรวจสอบแล้ว');
+            closeProductModal();
+            renderCurrentPage();
+        }).catch(err => {
+            console.warn('Firebase error saving product (saved locally):', err);
+            showToast(id ? 'อัปเดตสินค้าเรียบร้อยแล้ว' : 'เพิ่มสินค้าเรียบร้อยแล้ว');
+            closeProductModal();
+            renderCurrentPage();
+        });
+    }
 }
 
 function markAsSold(productId) {
     if(confirm('ยืนยันว่าสินค้านี้ขายออกแล้วใช่หรือไม่?')) {
         const product = state.products.find(p => p.id === productId);
         if (product) {
-            product.status = 'sold';
-            saveData();
-            renderSellerProducts();
-            showToast('ทำเครื่องหมายว่าขายแล้ว');
+            db.ref('products/' + product.id).update({ status: 'sold' }).then(() => {
+                showToast('ทำเครื่องหมายว่าขายแล้ว');
+            });
         }
     }
 }
@@ -439,10 +653,9 @@ function undoSold(productId) {
     if(confirm('ต้องการยกเลิกสถานะขายแล้ว และนำกลับมาขายใหม่ใช่หรือไม่?')) {
         const product = state.products.find(p => p.id === productId);
         if (product) {
-            product.status = 'approved';
-            saveData();
-            renderSellerProducts();
-            showToast('นำสินค้ากลับมาขายใหม่แล้ว');
+            db.ref('products/' + product.id).update({ status: 'approved' }).then(() => {
+                showToast('นำสินค้ากลับมาขายใหม่แล้ว');
+            });
         }
     }
 }
@@ -451,12 +664,17 @@ function renderSellerProducts() {
     const container = document.getElementById('sellerProducts');
     const myProducts = state.products.filter(p => p.sellerId === state.currentUser.id);
     
+    // Calculate total revenue from sold products
+    const soldProducts = myProducts.filter(p => p.status === 'sold');
+    const totalRevenue = soldProducts.reduce((sum, p) => sum + (p.price * (p.quantityType === 'multiple' ? (p.quantity || 1) : 1)), 0);
+    document.getElementById('sStatRevenue').innerText = '฿' + formatPrice(totalRevenue);
+
     // Update Dashboard Stats
     document.getElementById('sStatTotal').innerText = myProducts.length;
     document.getElementById('sStatPending').innerText = myProducts.filter(p => p.status === 'pending').length;
     document.getElementById('sStatRevision').innerText = myProducts.filter(p => p.status === 'revision').length;
     document.getElementById('sStatSelling').innerText = myProducts.filter(p => p.status === 'approved').length;
-    document.getElementById('sStatSold').innerText = myProducts.filter(p => p.status === 'sold').length;
+    document.getElementById('sStatSold').innerText = soldProducts.length;
 
     // Sort: pending/revision first, then approved, then sold
     myProducts.sort((a, b) => {
@@ -480,7 +698,11 @@ function renderSellerProducts() {
             <img src="${p.image}" class="list-item-img" alt="${p.name}">
             <div class="list-item-info">
                 <div class="list-item-title">${p.name} ${p.quantityType === 'multiple' ? `<small class="text-muted">(มี ${p.quantity} ชิ้น)</small>` : ''}</div>
-                <div class="list-item-price">฿${formatPrice(p.price)}</div>
+                <div class="list-item-price">
+                    ฿${formatPrice(p.price)}
+                    ${p.originalPrice ? `<span class="price-original-strikethrough">฿${formatPrice(p.originalPrice)}</span>` : ''}
+                </div>
+                <div style="font-size:0.8rem; color:var(--text-muted); margin-top:2px;">📅 วันขาย: ${formatSellDates(p.sellDates)}</div>
                 ${getStatusBadge(p.status)}
             </div>
             <div class="list-item-actions">
@@ -505,7 +727,28 @@ function renderSellerProducts() {
 }
 
 
-// --- Council Review ---
+// --- Council Sections & Review ---
+
+function switchCouncilSection(sectionId) {
+    state.currentCouncilSection = sectionId;
+    
+    document.querySelectorAll('.council-nav-btn').forEach(btn => btn.classList.remove('active'));
+    const activeBtn = document.querySelector(`.council-nav-btn[data-sec="${sectionId}"]`);
+    if(activeBtn) activeBtn.classList.add('active');
+
+    document.querySelectorAll('.council-section').forEach(sec => sec.style.display = 'none');
+    
+    if (sectionId === 'products') {
+        document.getElementById('councilSectionProducts').style.display = 'block';
+        renderCouncilProducts();
+    } else if (sectionId === 'sellers') {
+        document.getElementById('councilSectionSellers').style.display = 'block';
+        renderCouncilSellers();
+    } else if (sectionId === 'report') {
+        document.getElementById('councilSectionReport').style.display = 'block';
+        renderDailyReport();
+    }
+}
 
 function switchCouncilTab(tab) {
     state.currentTab = tab;
@@ -544,6 +787,7 @@ function renderCouncilProducts() {
 
     container.innerHTML = productsToShow.map(p => {
         const seller = state.users.find(u => u.id === p.sellerId);
+        const tableIdText = seller && seller.tableId ? seller.tableId : 'ยังไม่กำหนด';
         return `
             <div class="product-card" onclick="openReviewModal('${p.id}')">
                 <div class="product-image">
@@ -554,9 +798,12 @@ function renderCouncilProducts() {
                 </div>
                 <div class="product-info">
                     <div class="product-title">${p.name} ${p.quantityType === 'multiple' ? `<small class="text-muted">(มี ${p.quantity} ชิ้น)</small>` : ''}</div>
-                    <div class="product-price">฿${formatPrice(p.price)}</div>
+                    <div class="product-price">
+                        ฿${formatPrice(p.price)}
+                        ${p.originalPrice ? `<span class="price-original-strikethrough">฿${formatPrice(p.originalPrice)}</span>` : ''}
+                    </div>
                     <div class="product-meta">
-                        <span class="material-icons-round">storefront</span> โต๊ะ ${seller ? seller.tableId : '-'}
+                        <span class="material-icons-round">storefront</span> โต๊ะ ${tableIdText}
                         <span style="margin-left:auto">${getCategoryName(p.category).split(' ')[1]}</span>
                     </div>
                 </div>
@@ -574,6 +821,8 @@ function openReviewModal(productId) {
     document.getElementById('reviewProductId').value = productId;
     
     const body = document.getElementById('reviewModalBody');
+    const tableIdText = seller && seller.tableId ? seller.tableId : 'ยังไม่กำหนดรหัสโต๊ะ';
+
     body.innerHTML = `
         <div class="detail-layout">
             <div class="detail-image">
@@ -581,23 +830,28 @@ function openReviewModal(productId) {
             </div>
             <div class="detail-info">
                 <h3>${product.name}</h3>
-                <div class="detail-price">฿${formatPrice(product.price)}</div>
+                <div class="detail-price">
+                    ฿${formatPrice(product.price)}
+                    ${product.originalPrice ? `<span class="price-original-strikethrough" style="font-size:1.1rem">฿${formatPrice(product.originalPrice)}</span>` : ''}
+                </div>
                 
                 <div class="detail-section">
-                    <h4>ประเภท</h4>
-                    <p>${getCategoryName(product.category)}</p>
+                    <h4>ประเภทสินค้า & วันที่วางขาย</h4>
+                    <p>${getCategoryName(product.category)} | 📅 ${formatSellDates(product.sellDates)}</p>
                 </div>
                 
                 <div class="detail-section">
                     <h4>ตำหนิ / สภาพ</h4>
-                    <p>${product.defects}</p>
+                    <p>${product.defects || 'ไม่มี'}</p>
                 </div>
 
                 <div class="seller-profile-card">
-                    <img src="${seller.image || 'https://via.placeholder.com/50'}" alt="Seller">
+                    <div style="width:40px; height:40px; border-radius:50%; background:rgba(79,70,229,0.1); color:var(--primary); display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+                        <span class="material-icons-round" style="font-size:22px;">storefront</span>
+                    </div>
                     <div class="seller-profile-info">
-                        <strong>ผู้ขาย: ${seller.name} (${seller.grade})</strong>
-                        <span>รหัสโต๊ะ: ${seller.tableId}</span>
+                        <strong>ผู้ขาย: ${seller ? seller.name : 'ไม่พบข้อมูล'} (${seller ? seller.grade : '-'})</strong>
+                        <span>รหัสโต๊ะ: ${tableIdText}</span>
                     </div>
                 </div>
                 
@@ -672,12 +926,10 @@ function sendRevision() {
 
     const product = state.products.find(p => p.id === id);
     if (product) {
-        product.status = 'revision';
-        product.revisionNote = note;
-        saveData();
-        showToast('ส่งกลับให้ผู้ขายแก้ไขแล้ว', 'warning');
-        closeReviewModal();
-        renderCouncilProducts();
+        db.ref('products/' + product.id).update({ status: 'revision', revisionNote: note }).then(() => {
+            showToast('ส่งกลับให้ผู้ขายแก้ไขแล้ว', 'warning');
+            closeReviewModal();
+        });
     }
 }
 
@@ -686,12 +938,10 @@ function approveProduct() {
     const product = state.products.find(p => p.id === id);
     
     if (product) {
-        product.status = 'approved';
-        product.revisionNote = null;
-        saveData();
-        showToast('อนุมัติสินค้าสำเร็จ สินค้าขึ้นตลาดแล้ว');
-        closeReviewModal();
-        renderCouncilProducts();
+        db.ref('products/' + product.id).update({ status: 'approved', revisionNote: null }).then(() => {
+            showToast('อนุมัติสินค้าสำเร็จ สินค้าขึ้นตลาดแล้ว');
+            closeReviewModal();
+        });
     }
 }
 
@@ -701,13 +951,289 @@ function cancelApproval() {
         const product = state.products.find(p => p.id === id);
         
         if (product) {
-            product.status = 'pending';
-            saveData();
-            showToast('ยกเลิกอนุมัติสินค้าแล้ว');
-            closeReviewModal();
-            renderCouncilProducts();
+            db.ref('products/' + product.id).update({ status: 'pending' }).then(() => {
+                showToast('ยกเลิกอนุมัติสินค้าแล้ว');
+                closeReviewModal();
+            });
         }
     }
+}
+
+// --- Council Seller Management & Table ID Assignment ---
+
+function renderCouncilSellers() {
+    const container = document.getElementById('councilSellersList');
+    if(!container) return;
+
+    const query = (document.getElementById('sellerSearchInput')?.value || '').toLowerCase();
+    
+    let sellers = state.users.filter(u => u.role === 'seller');
+    if (query) {
+        sellers = sellers.filter(s => s.name.toLowerCase().includes(query) || (s.tableId && s.tableId.toLowerCase().includes(query)));
+    }
+
+    if (sellers.length === 0) {
+        container.innerHTML = `
+            <div class="empty-state">
+                <span class="material-icons-round">group_off</span>
+                <h3>ไม่พบผู้ขายในระบบ</h3>
+            </div>
+        `;
+        return;
+    }
+
+    container.innerHTML = `
+        <table class="custom-table">
+            <thead>
+                <tr>
+                    <th>ผู้ขาย (ชื่อ-นามสกุล)</th>
+                    <th>ระดับชั้น</th>
+                    <th>รหัสโต๊ะ (สภากำหนด)</th>
+                    <th>สถานะบัญชี</th>
+                    <th>การจัดการ</th>
+                </tr>
+            </thead>
+            <tbody>
+                ${sellers.map(s => `
+                    <tr>
+                        <td style="display:flex; align-items:center; gap:0.5rem;">
+                            ${s.image ? 
+                                `<img src="${s.image}" style="width:34px; height:34px; border-radius:50%; object-fit:cover; flex-shrink:0;">` : 
+                                `<div style="width:34px; height:34px; border-radius:50%; background:rgba(79,70,229,0.1); color:var(--primary); display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+                                    <span class="material-icons-round" style="font-size:18px">person</span>
+                                </div>`
+                            }
+                            <strong>${s.name}</strong>
+                        </td>
+                        <td>${s.grade || '-'}</td>
+                        <td>
+                            <div style="display:flex; gap:0.25rem;">
+                                <input type="text" id="tableIdInput_${s.id}" value="${s.tableId || ''}" placeholder="เช่น T-01" class="table-input">
+                                <button class="btn btn-outline" style="padding:0.25rem 0.5rem; font-size:0.8rem;" onclick="saveSellerTableId('${s.id}')">
+                                    บันทึก
+                                </button>
+                            </div>
+                        </td>
+                        <td>
+                            ${s.suspended ? 
+                                `<span class="status-badge-suspended"><span class="material-icons-round" style="font-size:14px">block</span>ถูกระงับ</span>` : 
+                                `<span class="status-badge-active"><span class="material-icons-round" style="font-size:14px">check_circle</span>ปกติ</span>`
+                            }
+                        </td>
+                        <td>
+                            ${s.suspended ? 
+                                `<button class="btn btn-success" style="padding:0.4rem 0.8rem; font-size:0.85rem;" onclick="toggleSuspendSeller('${s.id}', false)">
+                                    <span class="material-icons-round">check</span> ปลดระงับ
+                                 </button>` : 
+                                `<button class="btn btn-danger" style="padding:0.4rem 0.8rem; font-size:0.85rem;" onclick="toggleSuspendSeller('${s.id}', true)">
+                                    <span class="material-icons-round">block</span> ระงับบัญชี
+                                 </button>`
+                            }
+                        </td>
+                    </tr>
+                `).join('')}
+            </tbody>
+        </table>
+    `;
+}
+
+function saveSellerTableId(sellerId) {
+    const input = document.getElementById(`tableIdInput_${sellerId}`);
+    if (!input) return;
+    const newTableId = input.value.trim();
+
+    db.ref('users/' + sellerId).update({ tableId: newTableId }).then(() => {
+        showToast('อัปเดตรหัสโต๊ะสำเร็จ');
+    }).catch(err => {
+        showToast('เกิดข้อผิดพลาดในการบันทึกรหัสโต๊ะ', 'error');
+        console.error(err);
+    });
+}
+
+function toggleSuspendSeller(sellerId, suspend) {
+    const actionText = suspend ? 'ระงับบัญชีผู้ขายนี้ชั่วคราว' : 'ปลดการระงับบัญชีผู้ขายนี้';
+    if (confirm(`คุณต้องการ ${actionText} ใช่หรือไม่?`)) {
+        db.ref('users/' + sellerId).update({ suspended: suspend }).then(() => {
+            showToast(suspend ? 'ระงับบัญชีผู้ขายแล้ว' : 'ปลดระงับบัญชีผู้ขายแล้ว');
+        }).catch(err => {
+            showToast('เกิดข้อผิดพลาดในการปรับสถานะบัญชี', 'error');
+            console.error(err);
+        });
+    }
+}
+
+
+function openBulkImportModal() {
+    document.getElementById('bulkImportInput').value = '';
+    document.getElementById('bulkImportModal').classList.add('active');
+}
+
+function closeBulkImportModal() {
+    document.getElementById('bulkImportModal').classList.remove('active');
+}
+
+function processBulkUserImport() {
+    const rawText = document.getElementById('bulkImportInput').value.trim();
+    if (!rawText) {
+        showToast('กรุณากรอกข้อมูลผู้ขายที่ต้องการนำเข้า', 'error');
+        return;
+    }
+
+    const lines = rawText.split('\n');
+    let importedCount = 0;
+
+    lines.forEach(line => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+
+        // Split by comma or tab
+        const parts = trimmed.split(/[\t,]+/).map(p => p.trim());
+        if (parts.length < 3) return; // At least name, username, password
+
+        const name = parts[0];
+        const username = parts[1];
+        const password = parts[2];
+        const grade = parts[3] || 'ม.4';
+        const tableId = parts[4] || '';
+
+        // Check if username exists
+        const existingIndex = state.users.findIndex(u => u.username.toLowerCase() === username.toLowerCase());
+        
+        const sellerUser = {
+            id: existingIndex > -1 ? state.users[existingIndex].id : 'U' + Date.now() + Math.floor(Math.random() * 1000),
+            name,
+            username,
+            password,
+            role: 'seller',
+            grade,
+            tableId,
+            suspended: false,
+            image: 'https://via.placeholder.com/150'
+        };
+
+        if (existingIndex > -1) {
+            state.users[existingIndex] = { ...state.users[existingIndex], ...sellerUser };
+        } else {
+            state.users.push(sellerUser);
+        }
+
+        // Save to Firebase
+        db.ref('users/' + sellerUser.id).set(sellerUser);
+        importedCount++;
+    });
+
+    saveAllLocalData();
+    showToast(`นำเข้าบัญชีผู้ขายสำเร็จ ${importedCount} รายการ!`);
+    closeBulkImportModal();
+    renderCouncilSellers();
+}
+
+// --- Council Daily Product Export ---
+
+function renderDailyReport() {
+    const container = document.getElementById('reportContainer');
+    if (!container) return;
+
+    const selectedDate = document.getElementById('reportDateSelect')?.value || '24';
+    
+    // Only products approved for sale on this date (sold items from earlier days are excluded)
+    let products = state.products.filter(p => {
+        if (p.status !== 'approved') return false; 
+        if (!p.sellDates || !Array.isArray(p.sellDates)) return true;
+        return p.sellDates.includes(selectedDate);
+    });
+
+    // Sort products by seller name so items of the same seller are grouped together
+    products.sort((a, b) => {
+        const sellerA = (state.users.find(u => u.id === a.sellerId)?.name || '').toLowerCase();
+        const sellerB = (state.users.find(u => u.id === b.sellerId)?.name || '').toLowerCase();
+        return sellerA.localeCompare(sellerB, 'th');
+    });
+
+    if (products.length === 0) {
+        container.innerHTML = `
+            <div class="empty-state">
+                <span class="material-icons-round">find_in_page</span>
+                <h3>ไม่มีรายการสินค้าที่จะวางขายในวันที่ ${selectedDate} สิงหาคม 2569</h3>
+            </div>
+        `;
+        return;
+    }
+
+    container.innerHTML = `
+        <div style="padding:1.5rem;">
+            <div style="text-align:center; margin-bottom:1.5rem;">
+                <h2 style="font-size:1.5rem; font-weight:700;">ตารางสินค้า ตลาดนัด KUSK Market</h2>
+                <p style="color:var(--text-secondary);">ประจำวันที่ ${selectedDate} สิงหาคม 2569 (จำนวนทั้งหมด ${products.length} รายการ)</p>
+            </div>
+            <table class="custom-table" id="dailyReportTable">
+                <thead>
+                    <tr>
+                        <th style="width:50px;">ลำดับ</th>
+                        <th>ชื่อสินค้า</th>
+                        <th>ผู้ขาย (ระดับชั้น)</th>
+                        <th>รหัสโต๊ะ</th>
+                        <th>ราคาขายจริง (บาท)</th>
+                        <th>ราคาเดิม (บาท)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${products.map((p, index) => {
+                        const seller = state.users.find(u => u.id === p.sellerId);
+                        const sellerName = seller ? `${seller.name} (${seller.grade || '-'})` : 'ผู้ขายที่ไม่ระบุ';
+                        const tableIdText = seller && seller.tableId ? seller.tableId : 'ยังไม่กำหนด';
+                        return `
+                            <tr>
+                                <td>${index + 1}</td>
+                                <td><strong>${p.name}</strong> ${p.quantityType === 'multiple' ? `(มี ${p.quantity} ชิ้น)` : ''}</td>
+                                <td>${sellerName}</td>
+                                <td><code>${tableIdText}</code></td>
+                                <td style="font-weight:700; color:var(--primary);">฿${formatPrice(p.price)}</td>
+                                <td style="color:var(--text-muted); text-decoration:line-through;">฿${formatPrice(p.originalPrice || p.price)}</td>
+                            </tr>
+                        `;
+                    }).join('')}
+                </tbody>
+            </table>
+        </div>
+    `;
+}
+
+function copyReportTable() {
+    const selectedDate = document.getElementById('reportDateSelect')?.value || '24';
+    let products = state.products.filter(p => {
+        if (p.status !== 'approved' && p.status !== 'sold') return false;
+        if (!p.sellDates || !Array.isArray(p.sellDates)) return true;
+        return p.sellDates.includes(selectedDate);
+    });
+
+    products.sort((a, b) => {
+        const sellerA = (state.users.find(u => u.id === a.sellerId)?.name || '').toLowerCase();
+        const sellerB = (state.users.find(u => u.id === b.sellerId)?.name || '').toLowerCase();
+        return sellerA.localeCompare(sellerB, 'th');
+    });
+
+    if (products.length === 0) {
+        showToast('ไม่มีข้อมูลในตารางสำหรับคัดลอก', 'error');
+        return;
+    }
+
+    let text = `ตารางสินค้า KUSK Market ประจำวันที่ ${selectedDate} สิงหาคม 2569\n`;
+    text += `ลำดับ\tชื่อสินค้า\tชื่อคนขาย\tรหัสโต๊ะ\tราคา (บาท)\n`;
+
+    products.forEach((p, index) => {
+        const seller = state.users.find(u => u.id === p.sellerId);
+        const sellerName = seller ? `${seller.name} (${seller.grade || '-'})` : '-';
+        const tableIdText = seller && seller.tableId ? seller.tableId : 'ยังไม่กำหนด';
+        text += `${index + 1}\t${p.name}\t${sellerName}\t${tableIdText}\t${p.price}\n`;
+    });
+
+    navigator.clipboard.writeText(text).then(() => {
+        showToast('คัดลอกตารางลง Clipboard แล้ว!');
+    }).catch(err => {
+        showToast('ไม่สามารถคัดลอกได้', 'error');
+        console.error(err);
+    });
 }
 
 
@@ -729,6 +1255,7 @@ function filterByCategory(category, pageContext = 'market') {
 
 function filterProducts() {
     const search = document.getElementById('searchInput').value.toLowerCase();
+    const dateFilter = document.getElementById('dateFilter').value;
     const priceFilter = document.getElementById('priceFilter').value;
     const sortFilter = document.getElementById('sortFilter').value;
 
@@ -736,6 +1263,17 @@ function filterProducts() {
         // Only show approved or sold in market
         if (p.status !== 'approved' && p.status !== 'sold') return false;
         
+        // Hide products of suspended sellers
+        const seller = state.users.find(u => u.id === p.sellerId);
+        if (seller && seller.suspended) return false;
+
+        // Date Filter
+        if (dateFilter !== 'all') {
+            if (p.sellDates && Array.isArray(p.sellDates) && !p.sellDates.includes(dateFilter)) {
+                return false;
+            }
+        }
+
         // Category
         if (state.currentCategory !== 'all' && p.category !== state.currentCategory) return false;
         
@@ -748,7 +1286,7 @@ function filterProducts() {
             if (max) {
                 if (p.price < parseInt(min) || p.price > parseInt(max)) return false;
             } else {
-                if (p.price < parseInt(min)) return false; // 500+
+                if (p.price < parseInt(min)) return false;
             }
         }
         
@@ -770,11 +1308,17 @@ function filterProducts() {
 }
 
 function renderMarket() {
-    // Update Stats
-    const approvedProducts = state.products.filter(p => p.status === 'approved' || p.status === 'sold');
-    document.getElementById('statProducts').innerText = approvedProducts.length;
+    // Update Stats: Count only products that are currently approved and available for sale (NOT sold)
+    const availableProducts = state.products.filter(p => {
+        if (p.status !== 'approved') return false;
+        const seller = state.users.find(u => u.id === p.sellerId);
+        return !(seller && seller.suspended);
+    });
+
+    document.getElementById('statProducts').innerText = availableProducts.length;
     
-    const uniqueSellers = new Set(approvedProducts.map(p => p.sellerId));
+    // Count unique active sellers who have at least 1 available product
+    const uniqueSellers = new Set(availableProducts.map(p => p.sellerId));
     document.getElementById('statSellers').innerText = uniqueSellers.size;
 
     filterProducts();
@@ -796,6 +1340,7 @@ function renderMarketList(products) {
 
     container.innerHTML = products.map(p => {
         const seller = state.users.find(u => u.id === p.sellerId);
+        const tableIdText = seller && seller.tableId ? seller.tableId : 'ยังไม่กำหนด';
         return `
             <div class="product-card" onclick="openDetailModal('${p.id}')">
                 <div class="product-image">
@@ -806,10 +1351,13 @@ function renderMarketList(products) {
                     }
                 </div>
                 <div class="product-info">
-                    <div class="product-title" style="${p.status === 'sold' ? 'text-decoration: line-through; color: var(--text-muted);' : ''}">${p.name} ${p.quantityType === 'multiple' ? `<small>(มี ${p.quantity} ชิ้น)</small>` : ''}</div>
-                    <div class="product-price" style="${p.status === 'sold' ? 'color: var(--text-muted);' : ''}">฿${formatPrice(p.price)}</div>
+                    <div class="product-title" style="${p.status === 'sold' ? 'color: var(--text-muted);' : ''}">${p.name} ${p.quantityType === 'multiple' ? `<small>(มี ${p.quantity} ชิ้น)</small>` : ''}</div>
+                    <div class="product-price" style="${p.status === 'sold' ? 'color: var(--text-muted);' : ''}">
+                        ฿${formatPrice(p.price)}
+                        ${p.originalPrice ? `<span class="price-original-strikethrough">฿${formatPrice(p.originalPrice)}</span>` : ''}
+                    </div>
                     <div class="product-meta">
-                        <span class="material-icons-round">storefront</span> โต๊ะ ${seller ? seller.tableId : '-'}
+                        <span class="material-icons-round">storefront</span> โต๊ะ ${tableIdText}
                         <span style="margin-left:auto">${getCategoryName(p.category).split(' ')[1]}</span>
                     </div>
                 </div>
@@ -824,36 +1372,46 @@ function openDetailModal(productId) {
     
     if (!product) return;
 
+    const tableIdText = seller && seller.tableId ? seller.tableId : 'ยังไม่กำหนดรหัสโต๊ะ';
+
     const body = document.getElementById('detailModalBody');
     body.innerHTML = `
         <div class="detail-layout">
             <div class="detail-image">
                 <img src="${product.image}" alt="${product.name}" style="${product.status === 'sold' ? 'filter: grayscale(100%); opacity: 0.7;' : ''}">
-                 ${product.status === 'sold' ? 
-                    `<div style="position: absolute; top: 1rem; right: 1rem; background: var(--danger); color: white; padding: 0.5rem 1rem; border-radius: var(--radius-full); font-weight: bold; font-size: 1.2rem;">ขายแล้ว</div>` : ''
-                }
             </div>
             <div class="detail-info">
-                <h3 style="${product.status === 'sold' ? 'text-decoration: line-through;' : ''}">${product.name} ${product.quantityType === 'multiple' ? `<span style="font-size: 1rem; font-weight: normal; color: var(--text-secondary);">(มี ${product.quantity} ชิ้น)</span>` : ''}</h3>
-                <div class="detail-price" style="${product.status === 'sold' ? 'color: var(--text-muted);' : ''}">฿${formatPrice(product.price)}</div>
+                <h3 style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap; ${product.status === 'sold' ? 'color: var(--text-muted);' : ''}">
+                    <span>${product.name} ${product.quantityType === 'multiple' ? `<span style="font-size: 1rem; font-weight: normal; color: var(--text-secondary);">(มี ${product.quantity} ชิ้น)</span>` : ''}</span>
+                    ${product.status === 'sold' ? `<span style="background: var(--danger); color: white; padding: 0.2rem 0.65rem; border-radius: var(--radius-full); font-weight: bold; font-size: 0.85rem; text-decoration: none; display: inline-flex; align-items: center;">ขายแล้ว</span>` : ''}
+                </h3>
+                <div class="detail-price" style="${product.status === 'sold' ? 'color: var(--text-muted);' : ''}">
+                    ฿${formatPrice(product.price)}
+                    ${product.originalPrice ? `<span class="price-original-strikethrough" style="font-size:1.1rem">฿${formatPrice(product.originalPrice)}</span>` : ''}
+                </div>
                 
                 <div class="detail-section">
-                    <h4>ประเภท</h4>
-                    <p>${getCategoryName(product.category)}</p>
+                    <h4>ประเภทสินค้า & วันที่วางขาย</h4>
+                    <p>${getCategoryName(product.category)} | 📅 วันขาย: ${formatSellDates(product.sellDates)}</p>
                 </div>
                 
                 <div class="detail-section">
                     <h4>ตำหนิ / สภาพ</h4>
-                    <p>${product.defects}</p>
+                    <p>${product.defects || 'ไม่มี'}</p>
                 </div>
 
                 <div class="detail-section">
-                    <h4>ข้อมูลผู้ขาย</h4>
-                    <div class="seller-profile-card" onclick="openShopModal('${seller.id}')">
-                        <img src="${seller.image || 'https://via.placeholder.com/50'}" alt="Seller">
+                    <h4>ข้อมูลผู้ขาย / ร้านค้า</h4>
+                    <div class="seller-profile-card" onclick="${seller ? `openShopModal('${seller.id}')` : ''}">
+                        ${seller && seller.image ? 
+                            `<img src="${seller.image}" style="width:40px; height:40px; border-radius:50%; object-fit:cover; flex-shrink:0;">` : 
+                            `<div style="width:40px; height:40px; border-radius:50%; background:rgba(79,70,229,0.1); color:var(--primary); display:flex; align-items:center; justify-content:center; flex-shrink:0;">
+                                <span class="material-icons-round" style="font-size:22px;">storefront</span>
+                            </div>`
+                        }
                         <div class="seller-profile-info">
-                            <strong>${seller.name} (${seller.grade})</strong>
-                            <span>รหัสโต๊ะ: ${seller.tableId}</span>
+                            <strong>${seller ? (seller.shopName || ('ร้านของ ' + seller.name)) : 'ผู้ขาย'} (${seller ? seller.grade : '-'})</strong>
+                            <span>เจ้าของร้าน: ${seller ? seller.name : '-'} | รหัสโต๊ะ: ${tableIdText}</span>
                         </div>
                         <span class="material-icons-round" style="margin-left:auto; color:var(--primary)">chevron_right</span>
                     </div>
@@ -875,7 +1433,9 @@ function openShopModal(sellerId) {
     const seller = state.users.find(u => u.id === sellerId);
     if(!seller) return;
 
-    document.getElementById('shopModalTitle').innerText = `ร้านค้าของ ${seller.name} (โต๊ะ ${seller.tableId})`;
+    const tableIdText = seller.tableId ? seller.tableId : 'ยังไม่กำหนดรหัสโต๊ะ';
+    const displayShopName = seller.shopName ? seller.shopName : `ร้านของ ${seller.name}`;
+    document.getElementById('shopModalTitle').innerText = `${displayShopName} (โต๊ะ ${tableIdText})`;
 
     const sellerProducts = state.products.filter(p => p.sellerId === sellerId && (p.status === 'approved' || p.status === 'sold'));
 
@@ -901,8 +1461,11 @@ function openShopModal(sellerId) {
                             }
                         </div>
                         <div class="product-info">
-                            <div class="product-title" style="${p.status === 'sold' ? 'text-decoration: line-through; color: var(--text-muted);' : ''}">${p.name}</div>
-                            <div class="product-price" style="${p.status === 'sold' ? 'color: var(--text-muted);' : ''}">฿${formatPrice(p.price)}</div>
+                            <div class="product-title" style="${p.status === 'sold' ? 'color: var(--text-muted);' : ''}">${p.name}</div>
+                            <div class="product-price" style="${p.status === 'sold' ? 'color: var(--text-muted);' : ''}">
+                                ฿${formatPrice(p.price)}
+                                ${p.originalPrice ? `<span class="price-original-strikethrough">฿${formatPrice(p.originalPrice)}</span>` : ''}
+                            </div>
                         </div>
                     </div>
                 `).join('')}
@@ -915,6 +1478,53 @@ function openShopModal(sellerId) {
 
 function closeShopModal() {
     document.getElementById('shopModal').classList.remove('active');
+}
+
+let tempEditSellerImage = '';
+function previewEditSellerImage(input) {
+    if (input.files && input.files[0]) {
+        compressImage(input.files[0], (compressedDataUrl) => {
+            tempEditSellerImage = compressedDataUrl;
+            const label = document.getElementById('editSellerImageLabel');
+            if (label) {
+                label.innerText = 'เลือกรูปภาพแล้ว';
+                label.style.color = 'var(--primary)';
+            }
+        });
+    }
+}
+
+function saveSellerProfileSettings() {
+    if (!state.currentUser || state.currentUser.role !== 'seller') return;
+
+    const shopName = document.getElementById('editShopName').value.trim();
+    const image = tempEditSellerImage || state.currentUser.image || '';
+
+    state.currentUser.shopName = shopName;
+    if (image) state.currentUser.image = image;
+
+    const uIdx = state.users.findIndex(u => u.id === state.currentUser.id);
+    if (uIdx > -1) {
+        state.users[uIdx].shopName = shopName;
+        if (image) state.users[uIdx].image = image;
+    }
+
+    saveLocalUser();
+    saveAllLocalData();
+
+    db.ref('users/' + state.currentUser.id).update({
+        shopName: shopName,
+        image: state.currentUser.image || ''
+    }).then(() => {
+        showToast('อัปเดตข้อมูลร้านค้าเรียบร้อยแล้ว');
+        openProfileModal();
+        renderCurrentPage();
+    }).catch(err => {
+        console.warn('Firebase update error:', err);
+        showToast('อัปเดตข้อมูลร้านค้าเรียบร้อยแล้ว');
+        openProfileModal();
+        renderCurrentPage();
+    });
 }
 
 // --- Profile Modal & Logic ---
@@ -930,17 +1540,23 @@ function openProfileModal() {
 
     const avatarIcon = document.getElementById('profileAvatarLarge');
     if (state.currentUser.role === 'seller' && state.currentUser.image) {
-        avatarIcon.innerHTML = `<img src="${state.currentUser.image}" alt="Profile">`;
+        avatarIcon.innerHTML = `<img src="${state.currentUser.image}" alt="Profile" style="width:100%; height:100%; object-fit:cover; border-radius:50%;">`;
     } else {
         let iconName = state.currentUser.role === 'council' ? 'verified_user' : 'person';
         avatarIcon.innerHTML = `<span class="material-icons-round">${iconName}</span>`;
     }
 
+    const sellerSettings = document.getElementById('sellerProfileSettings');
     if (state.currentUser.role === 'seller') {
         document.getElementById('profileTableBadge').style.display = 'inline-block';
-        document.getElementById('profileTableIdText').innerText = state.currentUser.tableId;
+        document.getElementById('profileTableIdText').innerText = state.currentUser.tableId || 'ยังไม่กำหนด';
+        if (sellerSettings) {
+            sellerSettings.style.display = 'block';
+            document.getElementById('editShopName').value = state.currentUser.shopName || '';
+        }
     } else {
         document.getElementById('profileTableBadge').style.display = 'none';
+        if (sellerSettings) sellerSettings.style.display = 'none';
     }
 
     document.getElementById('oldPassword').value = '';
@@ -968,15 +1584,11 @@ function changePassword() {
     }
 
     state.currentUser.password = newPw;
+    saveLocalUser();
     
-    // update in users array
-    const userIndex = state.users.findIndex(u => u.id === state.currentUser.id);
-    if (userIndex > -1) {
-        state.users[userIndex].password = newPw;
-    }
-    
-    saveData();
-    showToast('เปลี่ยนรหัสผ่านสำเร็จ');
-    document.getElementById('oldPassword').value = '';
-    document.getElementById('newPassword').value = '';
+    db.ref('users/' + state.currentUser.id).update({ password: newPw }).then(() => {
+        showToast('เปลี่ยนรหัสผ่านสำเร็จ');
+        document.getElementById('oldPassword').value = '';
+        document.getElementById('newPassword').value = '';
+    });
 }
